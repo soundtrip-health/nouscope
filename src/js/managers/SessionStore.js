@@ -69,6 +69,11 @@ class GriddedStream {
     this.length = 0     // logical sample count (max end written)
     this.seqStart = null
     this.startOffset = 0  // grid samples added to every write (re-anchor after reconnect)
+    // Every (seqStart, startOffset) pair this stream has been anchored with,
+    // oldest first — one per live (re)connect. Within a segment, grid position
+    // and native packet counter are an affine pair, which is what lets
+    // `SessionStore.exportJsonl` hand each re-cut packet its original counter.
+    this.anchors = []
 
     // Min/max mip pyramid — one Float32Array per level, interleaved [min,max]
     // per (bucket, channel). Built lazily/incrementally in `_syncMips`, only as
@@ -504,11 +509,11 @@ export default class SessionStore {
   /**
    * Fix a raw stream's grid origin on its first packet. The packet's own
    * `tMs` (ms since capture epoch — the same clock derived records use) gives
-   * the real origin directly, so it also survives a backlog-trimmed file: if
-   * the retained recording only starts partway into the session, the stream
-   * still lands on the correct absolute offset instead of being mistaken for
-   * a fresh session starting at t=0 (which desyncs it from bands/hr/mse,
-   * whose `t` is never re-anchored). Older recordings without `t` on raw
+   * the real origin directly, so a file whose raw data starts partway into
+   * the session (older byte-capped recordings) still lands the stream on the
+   * correct absolute offset instead of being mistaken for a fresh session
+   * starting at t=0 (which desyncs it from bands/hr/mse, whose `t` is never
+   * re-anchored). Older recordings without `t` on raw
    * records fall back to the previous behaviour: t=0 at the first sample, or
    * the current elapsed time when re-anchoring after a reconnect
    * (`continueLive`) so new data appends after the kept session with a NaN
@@ -520,6 +525,7 @@ export default class SessionStore {
     stream.startOffset = Number.isFinite(tMs)
       ? Math.round((tMs / 1000) * fs)
       : (this._continuing ? Math.round(this.liveElapsed() * fs) : 0)
+    stream.anchors.push({ seqStart: idx, startOffset: stream.startOffset })
   }
 
   /**
@@ -532,6 +538,160 @@ export default class SessionStore {
     const target = kind === 'main' ? this.spec : kind === 'lo' ? this.specLo : this.specAudio
     target.push({ t: tSeconds, col: Float32Array.from(col) })
     this._empty = false
+  }
+
+  // ── Export ──────────────────────────────────────────────────────────────────
+
+  /**
+   * Snapshot of how much of each stream `exportJsonl` should cover — raw grids
+   * up to these sample counts, derived series up to these lengths. Taken at the
+   * moment ⏺ is pressed so records ingested while the (chunked, async) writer is
+   * still working are left to the live stream that follows the export.
+   */
+  exportBounds() {
+    return {
+      eeg: this.eeg.length, ppg: this.ppg.length, accel: this.accel.length, gyro: this.gyro.length,
+      bands: this.bands.length, hr: this.hr.length, entrain: this.entrain.length,
+      mse: this.mse.length, music: this.music.length,
+    }
+  }
+
+  /**
+   * Serialize the stored session back into JSONL records (the §8 schema),
+   * roughly time-ordered, as newline-terminated chunks of ~`chunkLines` lines.
+   * This is what ⏺ writes ahead of the live stream: the pre-record part of the
+   * file is rebuilt from the store rather than from a retained copy of the
+   * original lines, so a session of any length can be saved with nothing but
+   * the store resident (RecordingManager §8).
+   *
+   * Raw packets are re-cut from the grids at native packet size and get back
+   * the exact `index`/`sequenceId` the packet that wrote them carried: within
+   * an anchor segment, position `p` came from unwrapped counter
+   * `seqStart + (p − startOffset) / samplesPerPacket` (see `ingest`), so the
+   * 16-bit value is recovered by taking that modulo 2¹⁶. Live native packets
+   * appended after the export therefore continue one unbroken counter
+   * sequence — neither `_unwrap` here nor `_unwrap_counter` in utils.py can
+   * tell where the export ended. A packet is emitted only when every sample
+   * in it is present, so dropouts stay dropouts (a NaN inside a packet would
+   * otherwise come back as 0 through `Float32Array`). Not reproduced: the
+   * native `timestamp` (synthesized from the epoch), PPG channels other than
+   * infrared, and the FPz/AUX electrodes — nothing reads any of them.
+   *
+   * @param {{ epochMs?: number, until?: object, chunkLines?: number }} [opts]
+   *   epochMs — wall-clock ms of the capture epoch (for synthesized timestamps);
+   *   until — an `exportBounds()` snapshot (defaults to one taken now).
+   * @returns {Generator<string>} newline-terminated chunk texts
+   */
+  exportJsonl({ epochMs = Date.now() - this.duration() * 1000, until = this.exportBounds(), chunkLines = 5000 } = {}) {
+    // Plain function around the generator so the bounds are fixed *now*, at the
+    // call — a generator body only runs on its first next(), which for the
+    // recorder is an I/O round-trip later, by which time records that already
+    // went to `_pending` would also fall inside a lazily-taken snapshot and be
+    // written twice at the seam.
+    return this._exportJsonl(epochMs, until, chunkLines)
+  }
+
+  *_exportJsonl(epochMs, until, chunkLines) {
+    const buf = []
+    const push = (o) => buf.push(JSON.stringify(o))
+    const rnd = (v, d) => +v.toFixed(d)
+
+    // Raw cursors: one per stream, walking its anchor segments packet by packet.
+    // A segment spans [its startOffset, the next anchor's startOffset) — bumped
+    // up to the grid origin if negative, capped at the export bound.
+    const raw = [
+      ['eeg', this.eeg, EEG_SPP], ['ppg', this.ppg, PPG_SPP],
+      ['accel', this.accel, IMU_SPP], ['gyro', this.gyro, IMU_SPP],
+    ].map(([type, st, spp]) => {
+      const end = Math.min(until[type] ?? st.length, st.length)
+      const segs = st.anchors.map((a, i) => {
+        let pStart = a.startOffset
+        while (pStart < 0) pStart += spp
+        const pEnd = Math.min(i + 1 < st.anchors.length ? st.anchors[i + 1].startOffset : end, end)
+        return { pStart, pEnd, seqStart: a.seqStart, startOffset: a.startOffset }
+      })
+      return { type, st, spp, segs, seg: 0, p: segs.length ? segs[0].pStart : 0 }
+    })
+    const emitRaw = (c, tEndS) => {
+      const { type, st, spp } = c, nc = st.nChannels, fs = st.fs
+      for (;;) {
+        // Advance past segments with no room left for a whole packet.
+        while (c.seg < c.segs.length && c.p + spp > c.segs[c.seg].pEnd) {
+          c.seg++
+          if (c.seg < c.segs.length) c.p = c.segs[c.seg].pStart
+        }
+        if (c.seg >= c.segs.length || c.p / fs >= tEndS) return
+        const seg = c.segs[c.seg], d = st._data, p = c.p
+        const counter = (seg.seqStart + (p - seg.startOffset) / spp) & 0xffff
+        const t = rnd(p / fs * 1000, 1)
+        if (type === 'eeg') {
+          for (let e = 0; e < nc; e++) {
+            const samples = new Array(spp)
+            let ok = true
+            for (let i = 0; i < spp; i++) {
+              const v = d[(p + i) * nc + e]
+              if (Number.isNaN(v)) { ok = false; break }
+              samples[i] = rnd(v, 3)
+            }
+            if (ok) push({ type: 'eeg', index: counter, electrode: e, timestamp: Math.round(epochMs + t), t, samples })
+          }
+        } else if (type === 'ppg') {
+          const samples = new Array(spp)
+          let ok = true
+          for (let i = 0; i < spp; i++) {
+            const v = d[p + i]
+            if (Number.isNaN(v)) { ok = false; break }
+            samples[i] = rnd(v, 3)
+          }
+          if (ok) push({ type: 'ppg', index: counter, ppgChannel: PPG_INFRARED, timestamp: Math.round(epochMs + t), t, samples })
+        } else {
+          const samples = new Array(spp)
+          let ok = true
+          for (let i = 0; i < spp; i++) {
+            const b = (p + i) * 3, x = d[b], y = d[b + 1], z = d[b + 2]
+            if (Number.isNaN(x) || Number.isNaN(y) || Number.isNaN(z)) { ok = false; break }
+            samples[i] = { x: rnd(x, 5), y: rnd(y, 5), z: rnd(z, 5) }
+          }
+          if (ok) push({ type, sequenceId: counter, t, samples })
+        }
+        c.p += spp
+      }
+    }
+
+    // Derived cursors: emit records with t < tEndS, up to the bound.
+    const derived = { bands: 0, hr: 0, entrain: 0, mse: 0, music: 0 }
+    const emitDerived = (tEndS) => {
+      for (const k of Object.keys(derived)) {
+        const arr = this[k], end = Math.min(until[k] ?? arr.length, arr.length)
+        for (; derived[k] < end && arr[derived[k]].t < tEndS; derived[k]++) {
+          const r = arr[derived[k]], t = rnd(r.t * 1000, 1)
+          switch (k) {
+            case 'bands':   push({ type: 'bands', t, delta: r.delta, theta: r.theta, alpha: r.alpha, beta: r.beta, gamma: r.gamma }); break
+            case 'hr':      push({ type: 'hr', t, bpm: r.bpm }); break
+            case 'entrain': push({ type: 'entrain', t, idx: r.idx }); break
+            case 'mse':     push({ type: 'mse', t, curve: Array.from(r.curve).map(v => rnd(v, 4)), complexity: rnd(r.complexity, 4) }); break
+            case 'music':   push({ type: 'music', t, bpm: rnd(r.bpm, 2) }); break
+          }
+        }
+      }
+    }
+
+    // Walk the session in 1 s buckets so the file is roughly time-ordered, then
+    // sweep up whatever the bounds left past the last whole second.
+    let endS = 0
+    for (const c of raw) endS = Math.max(endS, c.segs.length ? c.segs[c.segs.length - 1].pEnd / c.st.fs : 0)
+    for (const k of Object.keys(derived)) {
+      const end = Math.min(until[k] ?? this[k].length, this[k].length)
+      if (end) endS = Math.max(endS, this[k][end - 1].t)
+    }
+    for (let s = 1; s <= Math.ceil(endS) + 1; s++) {
+      for (const c of raw) emitRaw(c, s)
+      emitDerived(s)
+      if (buf.length >= chunkLines) yield buf.splice(0).join('\n') + '\n'
+    }
+    for (const c of raw) emitRaw(c, Infinity)
+    emitDerived(Infinity)
+    if (buf.length) yield buf.join('\n') + '\n'
   }
 
   // ── File loading ────────────────────────────────────────────────────────────

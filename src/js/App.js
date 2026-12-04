@@ -318,14 +318,8 @@ export default class App {
 
     const btn     = document.getElementById('bio-record')
     const timeEl  = document.getElementById('bio-record-time')
-    const warnEl  = document.getElementById('bio-backlog-warning')
     this._recordBtn    = btn
     this._recordTimeEl = timeEl
-
-    // Surfaces in the UI the same condition start() otherwise only console.warns
-    // about — the pre-record backlog hit its cap, so a recording saved from here
-    // on will start partway into the session rather than at its true beginning.
-    App.recordingManager.onBacklogTrimmed = (trimmed) => { warnEl.hidden = !trimmed }
 
     btn.addEventListener('click', async () => {
       const rm = App.recordingManager
@@ -361,8 +355,12 @@ export default class App {
   /** Wire the data panel: session store, renderer, scrubber, recording file load. */
   _setupAnalysis() {
     App.sessionStore = new SessionStore()
-    // Every produced record flows into the scrubbable timeline as it is recorded.
+    // Every produced record flows into the scrubbable timeline as it is recorded…
     App.recordingManager.onRecord = (obj) => App.sessionStore.ingest(obj)
+    // …and the store is what ⏺ reads back to put the whole captured session at
+    // the front of the file, however long it has been running (#17).
+    App.recordingManager.headProvider = () =>
+      App.sessionStore.exportJsonl({ epochMs: App.recordingManager.startedAtMs })
 
     this._analysisDisplay = new AnalysisDisplay()
     this._helixView = new HelixView()
@@ -489,10 +487,8 @@ export default class App {
       if (this._recordBtn) { this._recordBtn.classList.remove('active'); this._recordBtn.hidden = !App.eegManager?.isConnected }
       if (this._recordTimeEl) this._recordTimeEl.hidden = true
     }
-    // Pause live/DVR capture so it doesn't overwrite the loaded file, and drop
-    // the backlog: it belongs to the live session this file is replacing.
+    // Pause live/DVR capture so it doesn't overwrite the loaded file.
     App.recordingManager?.disableCapture()
-    App.recordingManager?.resetCapture()
     let text
     try { text = await file.text() } catch (err) { console.error('Recording read failed:', err); return }
     try {

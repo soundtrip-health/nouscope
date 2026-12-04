@@ -43,21 +43,18 @@
  * Pressing ⏺ does not start collecting data — capture is already running, and
  * has been since the headset connected. It starts *saving* it, and the file it
  * writes begins at the start of the captured session, not at the button press.
- * That is what `_backlog` is for: every record produced while capture is active
- * is retained as a serialized line, and `start()` writes the whole backlog to
- * the new file before streaming continues into it. So `t = 0` in the file is
- * always the moment capture began.
+ * The pre-record part of the file is not a retained copy of the original lines
+ * (a byte-capped copy is what used to make long sessions unsaveable, #17): it
+ * is rebuilt on demand from `SessionStore`, which holds the whole session
+ * anyway, via `headProvider` (→ `SessionStore.exportJsonl`). `start()` writes
+ * the header, then that export in chunks (yielding between them so the live
+ * pipeline keeps up), then the live stream continues into the same file. So
+ * `t = 0` in the file is always the moment capture began, however long ago.
  */
 
 // Flush cadence for the streaming path. Short enough that a crash loses at most
 // a few seconds of data; long enough that disk writes stay batched and cheap.
 const FLUSH_INTERVAL_MS = 4000
-
-// Ceiling on the retained pre-record backlog. Raw packets serialize to roughly
-// 30 KB/s, so this holds a bit over half an hour; past that the oldest lines are
-// dropped and the saved file simply begins later than the session did. Without a
-// cap, an all-day session would grow the backlog until the tab died.
-const BACKLOG_MAX_BYTES = 64 * 1024 * 1024
 
 export default class RecordingManager {
   isRecording  = false
@@ -72,43 +69,31 @@ export default class RecordingManager {
   onRecord      = null
   captureActive = false
 
-  // Optional UI hook: called with `true` the moment the pre-record backlog
-  // first starts dropping its oldest lines, and `false` when a fresh capture
-  // epoch (enableCapture without resume, or resetCapture) clears that state —
-  // lets the UI surface a persistent warning instead of the console.warn in
-  // start() alone, which only fires if/when the user happens to press ⏺.
-  onBacklogTrimmed = null
+  // Source of the file's pre-record part: called once at start() while capture
+  // is active, must return an iterable of newline-terminated JSONL chunk texts
+  // covering the session captured so far (App points it at
+  // `SessionStore.exportJsonl`). Without it, the file begins at the button press.
+  headProvider  = null
 
   /**
-   * Begin forwarding records to `onRecord` and retaining them in the backlog,
-   * independent of disk recording. The epoch stamped here is the session's true
-   * t=0 — the origin every derived record's `t` is measured from, and the point
-   * a later `start()` makes the file begin at.
+   * Begin forwarding records to `onRecord`, independent of disk recording. The
+   * epoch stamped here is the session's true t=0 — the origin every record's `t`
+   * is measured from, and the point a later `start()` makes the file begin at.
    *
    * `resume` re-arms capture after a brief headset dropout without disturbing
-   * either the epoch or the backlog, so the session either side of the outage
-   * stays one continuous timeline.
+   * the epoch, so the session either side of the outage stays one continuous
+   * timeline.
    */
   enableCapture({ resume = false } = {}) {
     this.captureActive = true
     if (resume && this._epochPerf) return
     this._epochPerf    = performance.now()
     this._epochMs      = Date.now()
-    this.resetCapture()
   }
 
-  /** Stop forwarding records. The backlog is kept — the session is still on screen. */
+  /** Stop forwarding records. The session stays on screen (and in the store). */
   disableCapture() {
     this.captureActive = false
-  }
-
-  /** Drop the retained backlog (e.g. a saved file replaced the live session). */
-  resetCapture() {
-    const wasTrimmed = this._backlogTrimmed
-    this._backlog        = []
-    this._backlogBytes   = 0
-    this._backlogTrimmed = false
-    if (wasTrimmed) this.onBacklogTrimmed?.(false)
   }
 
   _mode        = 'memory' // 'stream' | 'memory'
@@ -117,9 +102,8 @@ export default class RecordingManager {
   _epochPerf   = 0        // performance.now() at the start of the captured session
   _epochMs     = 0        // Date.now() at the start of the captured session
 
-  _backlog       = []     // serialized lines produced since capture began
-  _backlogBytes  = 0
-  _backlogTrimmed = false // true once the cap forced us to drop the oldest lines
+  _headDone    = Promise.resolve()  // settles when the pre-record export is fully queued
+  _headPending = false              // true while it is — pending lines wait behind it
 
   _fileHandle  = null     // FileSystemFileHandle (stream mode)
   _writable    = null     // FileSystemWritableFileStream (stream mode)
@@ -129,7 +113,10 @@ export default class RecordingManager {
   /**
    * Begin recording. In stream mode this prompts for a save location (requires
    * a user gesture — call from a click handler). Writes a meta header followed
-   * by everything captured since `enableCapture()`, then keeps streaming.
+   * by everything captured since `enableCapture()` (from `headProvider`), then
+   * keeps streaming. Resolves as soon as recording is armed — the pre-record
+   * export may still be writing in the background (see `_writeHead`); `stop()`
+   * waits for it.
    *
    * @param {object} [meta] — { device, deviceInfo, channels, audioBpm }
    * @returns {Promise<boolean>} true if recording started, false if the user
@@ -184,23 +171,47 @@ export default class RecordingManager {
       audioBpm: meta.audioBpm ?? null,
     })
 
-    // Header first, then everything captured before the button was pressed. The
-    // backlog is kept (not spliced out) so a later second recording still starts
-    // from the top of the session.
-    this._pending = [header, ...this._backlog]
-    this.sampleCount = this._pending.length
+    // Arm recording, then ask for the pre-record export in the same synchronous
+    // step: every record produced up to here is in the store (its `onRecord`
+    // fan-out runs before the recording check in `_push`), and every record from
+    // here on queues in `_pending` — so the two parts of the file meet without a
+    // gap or an overlap. `_pending` is held back until the export has been
+    // fully queued (see `_flush`), which keeps the file in order.
+    this._pending = []
     this.isRecording = true
-    if (this._backlogTrimmed) {
-      console.warn(`Recording: pre-record backlog exceeded ${BACKLOG_MAX_BYTES >> 20} MB; the file starts partway into the session.`)
-    }
+    const head = this.captureActive ? this.headProvider?.() : null
+    this._headDone = this._writeHead(header + '\n', head)
 
-    // Write the header + backlog immediately so the file is valid even if
-    // nothing else arrives, then start the periodic flush loop.
-    await this._flush()
+    // The periodic flush is a no-op while the export is still being queued, so
+    // it is safe to start right away; the first real tick lands after it.
     if (this._mode === 'stream') {
       this._flushTimer = setInterval(() => { this._flush() }, FLUSH_INTERVAL_MS)
     }
     return true
+  }
+
+  /**
+   * Queue the header and the pre-record export, one chunk at a time, yielding
+   * to the event loop between chunks (a disk write in stream mode, a macrotask
+   * in memory mode) so an hour-long export — a few seconds of serialization —
+   * doesn't stall the Bluetooth pipeline for its whole duration. Live records
+   * arriving meanwhile accumulate in `_pending`, behind the export.
+   */
+  async _writeHead(header, head) {
+    this._headPending = true
+    try {
+      await this._enqueue(header)
+      if (!head) return
+      for (const text of head) {
+        this.sampleCount += countLines(text)
+        await this._enqueue(text)
+        if (this._mode !== 'stream') await new Promise(r => setTimeout(r, 0))
+      }
+    } catch (err) {
+      console.error('Recording: pre-record export failed:', err)
+    } finally {
+      this._headPending = false
+    }
   }
 
   /**
@@ -213,8 +224,10 @@ export default class RecordingManager {
     this.isRecording = false
     if (this._flushTimer) { clearInterval(this._flushTimer); this._flushTimer = null }
 
-    // Queue the final batch, then wait for the whole write chain (including any
-    // in-flight timer flush) to settle before closing — so no tail is lost.
+    // Let the pre-record export finish queuing (a stop during it must still
+    // yield a complete file), queue the final batch, then wait for the whole
+    // write chain to settle before closing — so no tail is lost.
+    await this._headDone
     await this._flush()
 
     if (this._mode === 'stream') {
@@ -231,7 +244,7 @@ export default class RecordingManager {
   /**
    * Length of the data written to the file so far, in ms — which is the elapsed
    * time since capture began, not since the button was pressed, because the
-   * backlog put the earlier part of the session in the file too.
+   * pre-record export put the earlier part of the session in the file too.
    */
   elapsedMs() {
     return this.isRecording ? performance.now() - this._epochPerf : 0
@@ -244,11 +257,11 @@ export default class RecordingManager {
   // hooks below) alongside its native index/sequenceId counter. The counter
   // alone can't anchor a stream on load: it has no absolute reference, so
   // SessionStore used to fall back to "first sample in the file = t=0" — fine
-  // for an untrimmed file, but wrong whenever the pre-record backlog (see
-  // BACKLOG_MAX_BYTES) has dropped the front of the session, since the
-  // surviving first sample is no longer the session's real start. `t` gives
-  // SessionStore the same absolute clock the derived records already use, so
-  // raw and derived streams stay aligned regardless of what got trimmed.
+  // when the file starts at the session start, but wrong for any file whose
+  // raw data begins partway in (a recording started from a loaded file, or an
+  // older byte-capped recording), since the surviving first sample is then not
+  // the session's real start. `t` gives SessionStore the same absolute clock
+  // the derived records already use, so raw and derived streams stay aligned.
 
   /** @param {{index, electrode, timestamp, samples:number[]}} reading */
   recordEeg(reading) {
@@ -337,53 +350,39 @@ export default class RecordingManager {
     if (this.captureActive) this.onRecord?.(obj)
     if (!this.isRecording && !this.captureActive) return
 
-    const line = JSON.stringify(obj)
     if (this.isRecording) {
-      this._pending.push(line)
+      this._pending.push(JSON.stringify(obj))
       this.sampleCount++
     }
-    // The same string goes in both places, so retaining the backlog during a
-    // recording costs one array slot per record, not a second copy of the data.
-    if (this.captureActive) this._backlogPush(line)
-  }
-
-  /** Append to the pre-record backlog, dropping the oldest lines past the cap. */
-  _backlogPush(line) {
-    this._backlog.push(line)
-    this._backlogBytes += line.length + 1
-    if (this._backlogBytes <= BACKLOG_MAX_BYTES) return
-
-    let dropped = 0
-    while (this._backlogBytes > BACKLOG_MAX_BYTES && dropped < this._backlog.length) {
-      this._backlogBytes -= this._backlog[dropped].length + 1
-      dropped++
-    }
-    this._backlog.splice(0, dropped)
-    const wasTrimmed = this._backlogTrimmed
-    this._backlogTrimmed = true
-    if (!wasTrimmed) this.onBacklogTrimmed?.(true)
   }
 
   /**
    * Flush pending lines: append them to the disk stream (stream mode) or to the
-   * in-memory buffer, then clear the pending buffer to free RAM. Writes are
-   * appended to a single serialized promise chain so concurrent flushes (timer
-   * tick + stop()) never overlap on the writable stream.
+   * in-memory buffer, then clear the pending buffer to free RAM. Held off while
+   * the pre-record export is still being queued, so the file stays in order.
    *
    * @returns {Promise} resolves when every queued write (including this one) is done.
    */
   _flush() {
-    if (this._pending.length === 0) return this._writeChain
+    if (this._headPending || this._pending.length === 0) return this._writeChain
 
     const chunk = this._pending.join('\n') + '\n'
     this._pending = []   // free RAM immediately; new records accumulate fresh
+    return this._enqueue(chunk)
+  }
 
+  /**
+   * Append one text chunk to the file. Writes go on a single serialized promise
+   * chain so concurrent producers (export loop, timer tick, stop()) never
+   * overlap on the writable stream.
+   */
+  _enqueue(text) {
     this._writeChain = this._writeChain.then(async () => {
       try {
         if (this._mode === 'stream' && this._writable) {
-          await this._writable.write(chunk)
+          await this._writable.write(text)
         } else {
-          this._lines.push(chunk)
+          this._lines.push(text)
         }
       } catch (err) {
         console.error('Recording flush failed:', err)
@@ -391,4 +390,10 @@ export default class RecordingManager {
     })
     return this._writeChain
   }
+}
+
+function countLines(text) {
+  let n = 0
+  for (let i = text.indexOf('\n'); i !== -1; i = text.indexOf('\n', i + 1)) n++
+  return n
 }

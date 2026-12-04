@@ -775,28 +775,45 @@ byte-compatible with the tested `eeg-recorder` analysis pipeline
 (`eeg-recorder/analysis/utils.py`, `refs/eeg.py`), which reconstructs the
 timeline from packet indices.
 
-### Capture vs. recording — and the pre-record backlog
+### Capture vs. recording — and the pre-record export
 
 Data collection does not begin when ⏺ is pressed. It begins when the headset
-connects: `enableCapture()` stamps the session epoch, starts fanning every record
-out to the `onRecord` sink (which feeds `SessionStore`, §9), and retains each
-serialized line in `_backlog`.
+connects: `enableCapture()` stamps the session epoch and starts fanning every
+record out to the `onRecord` sink, which feeds `SessionStore` (§9). The store
+is the only copy of the captured session — there is no separate retained
+buffer of serialized lines.
 
-Pressing ⏺ therefore starts *saving*, not *collecting*. `start()` writes the
-`meta` header and then the entire backlog before streaming continues into the
-same file, so **`t = 0` in a saved file is the moment capture began, not the
-moment the button was pressed** — everything on screen when the user decided to
-record is in the file. `meta.startedAt` and the filename timestamp are likewise
-the capture epoch. The backlog is *kept* across a recording (the same string
-object sits in both `_pending` and `_backlog`, so retaining it costs one array
-slot per record, not a second copy), which means a second recording started later
-in the session again spans the whole session.
+Pressing ⏺ therefore starts *saving*, not *collecting*. `start()` arms
+recording and, in the same synchronous step, asks `headProvider` (App points it
+at `SessionStore.exportJsonl`) for the session captured so far; it writes the
+`meta` header, then that export chunk by chunk, then the live records that have
+been queuing in `_pending` meanwhile (`_flush` is held off until the export is
+fully queued, so the file stays in order). **`t = 0` in a saved file is the
+moment capture began, not the moment the button was pressed** — everything on
+screen when the user decided to record is in the file, however long the
+session has been running. `meta.startedAt` and the filename timestamp are
+likewise the capture epoch, and a second recording started later in the
+session again spans the whole session.
 
-`BACKLOG_MAX_BYTES` (64 MB, ≈ 35 min of raw packets) bounds it; past that the
-oldest lines are dropped, `start()` logs a warning, and the file simply begins
-later than the session did. `enableCapture({resume: true})` re-arms capture after
-a brief headset dropout without disturbing the epoch or the backlog, so the
-session either side of the outage stays one continuous timeline.
+`exportJsonl` walks the store in 1 s buckets and re-cuts each raw grid into
+native-size packets (12/6/3 samples), handing every packet back the exact
+`index`/`sequenceId` the original carried: within an anchor segment (one per
+live (re)connect, kept in `GriddedStream.anchors`) grid position `p` came from
+unwrapped counter `seqStart + (p − startOffset) / samplesPerPacket`, so the
+16-bit value is that modulo 2¹⁶. The live native packets appended after the
+export thus continue one unbroken counter sequence, and neither loader can
+tell where the seam is. A packet is emitted only when all its samples are
+present, so dropouts stay dropouts. Not reproduced (nothing reads them): the
+native `timestamp`, PPG channels other than infrared, the FPz/AUX electrodes.
+Serializing an hour (~500 k lines, ~75 MB) takes under a second; the writer
+still yields between chunks so the Bluetooth pipeline never stalls.
+
+Until this replaced it, the pre-record part came from a retained copy of the
+original lines capped at 64 MB (`BACKLOG_MAX_BYTES`), which silently dropped
+its oldest lines after roughly an hour and left the session unsaveable in
+full (issue #17). `enableCapture({resume: true})` re-arms capture after a
+brief headset dropout without disturbing the epoch, so the session either
+side of the outage stays one continuous timeline.
 
 ### Record types
 
@@ -813,12 +830,13 @@ session either side of the outage stays one continuous timeline.
 | `mse` | ~0.2 Hz | `t, curve, complexity` | `ComplexityManager.update` |
 | `music` | on track load / BPM change | `t, bpm` | `BPMManager.setBPM` |
 
-- **Raw sensor records carry no `t`** — they store the native muse-js
-  `index`/`sequenceId`/`timestamp` fields the analysis tools already use to
-  rebuild the timeline. Recording whole readings (rather than the decimated
-  per-sample rows used previously) is what makes the files analysis-compatible.
+- **Raw sensor records** store the native muse-js `index`/`sequenceId`/
+  `timestamp` fields the analysis tools use to rebuild the timeline, plus `t`
+  (see §9, `_anchorStream`) to place the stream on the derived records' clock.
+  Recording whole readings (rather than the decimated per-sample rows used
+  previously) is what makes the files analysis-compatible.
 - **Derived records carry `t`** = milliseconds since the capture epoch (one
-  decimal place) — see the backlog note above.
+  decimal place) — see the capture note above.
 - Each path rides on its own data stream — no synchronous "tick" — so cadences
   reflect true per-packet arrival times.
 - EEG raw packets come from a **dedicated `eegReadings` subscription** added
@@ -859,8 +877,9 @@ Two modes, selected at `start()`:
 
 - Stream mode: the file-write path is bounded — only the last ≤4 s of records
   plus a one-batch write buffer are resident.
-- The **pre-record backlog** is the dominant resident cost while capture runs
-  (raw packets serialize to ~30 KB/s), capped at `BACKLOG_MAX_BYTES` = 64 MB.
+- Capture itself holds nothing beyond `SessionStore` (§9, ~21 MB/hour): the
+  pre-record part of a file is generated from the store at ⏺ time, a chunk at
+  a time, not kept as serialized lines.
 - Memory fallback: flushed chunks accumulate in `_lines` for the whole recording;
   a full hour is on the order of tens of MB. Prefer stream mode for long sessions.
 
@@ -871,7 +890,7 @@ Two modes, selected at `start()`:
 - Elapsed time (`MM:SS`) next to the button is `elapsedMs()` — the **length of the
   data in the file**, i.e. time since the capture epoch, not since the click. It
   jumps to the buffered duration the moment recording starts, which is the visible
-  confirmation that the backlog was saved.
+  confirmation that the captured session went into the file.
 - Click to start (prompts for file in stream mode); click again to stop.
 
 ---
@@ -994,8 +1013,9 @@ consumes them from either source:
   on, so every record it produces flows to its `onRecord` sink (pointed at
   `SessionStore.ingest`) **independent of disk recording** — the panel reflects
   the live session with no explicit ⏺. Pressing ⏺ additionally writes the JSONL
-  file, beginning with the retained backlog (§8). `SessionStore.startLive()`
-  stamps a capture epoch used for derived-record and column times.
+  file, beginning with the store's own export of the session so far
+  (`exportJsonl`, §8). `SessionStore.startLive()` stamps a capture epoch used
+  for derived-record and column times.
 - **File** — `SessionStore.loadFromText(text)` parses a saved `nouscope-*.jsonl`
   into the same records.
 
@@ -1017,14 +1037,15 @@ muse-js counters — a direct port of the offline Python pipeline:
 Each raw record also carries `t` (ms since the capture epoch — the same clock
 `bands/hr/mse/entrain/music` use), and `_anchorStream` uses it to place the
 stream's first sample at its real absolute offset rather than at a local
-`t=0`. This matters because `RecordingManager`'s pre-record backlog is
-byte-capped (`BACKLOG_MAX_BYTES`, §8): once a long-running capture exceeds it,
-the oldest lines — across every record type — are dropped before ⏺ ever
-snapshots the backlog into a file. A file whose surviving data starts partway
-into the session still needs its raw streams to land at that same real offset,
-not at a fresh `t=0`; otherwise raw and derived data end up on two different
-timelines (raw showing content shifted to the start of playback, derived
-correctly positioned later, with a dead gap and a frozen tail in between).
+`t=0`. A file whose raw data starts partway into the session — a recording
+started from a loaded file, or one made by the earlier byte-capped recorder
+(§8), which dropped its oldest lines across every record type — needs its raw
+streams to land at that same real offset, not at a fresh `t=0`; otherwise raw
+and derived data end up on two different timelines (raw showing content
+shifted to the start of playback, derived correctly positioned later, with a
+dead gap and a frozen tail in between). Each anchor is also remembered in
+`GriddedStream.anchors`, which is how `exportJsonl` (§8) gives re-cut packets
+their original counters back.
 Recordings made before raw records carried `t` fall back to anchoring at each
 stream's own first sample, same as `analysis/utils.py` still does (the Python
 pipeline never gained this fix) — fine for an untrimmed file, where "first

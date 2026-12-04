@@ -592,14 +592,6 @@ button:focus-visible {
   &[hidden] { display: none; }
 }
 
-.bio-backlog-warning {
-  font-size: 0.7rem;
-  color: var(--status-battery-warn);
-  letter-spacing: 0.03em;
-
-  &[hidden] { display: none; }
-}
-
 .bio-mse-value {
   font-size: 0.6rem;
   color: var(--text-value);
