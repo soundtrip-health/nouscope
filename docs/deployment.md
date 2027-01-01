@@ -11,7 +11,7 @@ Check the result in the repo's **Actions** tab, then at <https://nouscope.org>.
 To roll back, `git revert` the commit and push to `main`.
 
 - [`cloudflare.config.ts`](../cloudflare.config.ts) sets the account, Worker name and domain. Each deploy replaces the whole site with the contents of `dist/`.
-- [`public/_headers`](../public/_headers) lets browsers cache `/assets/*` for a year, because those filenames carry a content hash. Everything else uses Cloudflare's default and is revalidated on every visit.
+- Caching is Cloudflare's default: browsers revalidate every file on each visit, so a deploy shows up on the next page load. Don't add a long-lived `/assets/*` rule in a `_headers` file: it also applies to 404 responses.
 - `public/audio/demo.mp3` is gitignored, so the published site doesn't include a demo track.
 
 ## One-time setup
