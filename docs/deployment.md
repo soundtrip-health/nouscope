@@ -50,4 +50,4 @@ Never expose the Vite dev server publicly: it serves the source tree and the dev
 
 ## Previous hosting
 
-Until the move to Cloudflare, the site ran on solaris as a container behind the Cloudflare tunnel. `Dockerfile` and `compose.prod.yml` are left over from that and can be removed once the move is confirmed.
+Until 2027-01-01 the site ran on solaris as a container behind the Cloudflare tunnel. The steps for going back are in the IT repo, `decisions/015-nouscope-on-cloudflare.md`.
