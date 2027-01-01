@@ -1,0 +1,39 @@
+name: Deploy
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One run at a time per branch, so an older push can't finish after a newer one.
+concurrency:
+  group: deploy-${{ github.ref }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      CF_SEND_TELEMETRY: "false"
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+      # The lockfile pins muse-js as git+ssh; it is a public repo, so fetch it over https.
+      - run: git config --global url."https://github.com/".insteadOf "ssh://git@github.com/"
+      - run: npm ci
+      - run: npm run build
+      - name: Check the build is complete
+        run: test -s dist/index.html
+      - name: Dry run
+        run: npx cf deploy ./dist --dry-run
+      - name: Deploy
+        if: github.event_name == 'push'
+        run: npx cf deploy ./dist
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

@@ -70,7 +70,7 @@ flowchart LR
     REC -->|"⏺ stop"| DL["nouscope-*.jsonl<br/>download / File System Access"]
   end
   DL -.->|manual copy| PY["analysis/*.py<br/>(offline, analysis/data/ gitignored)"]
-  SRV["server.js on 127.0.0.1:8080<br/>serves dist/ only"] -->|"HTML/JS/CSS via<br/>Cloudflare tunnel"| Browser
+  SRV["Cloudflare Worker<br/>static files from dist/"] -->|"HTML/JS/CSS"| Browser
 ```
 
 1. **Acquisition.** `EEGManager.connect()` creates a `MuseClient` (or `SimulatedMuse`), sets `enablePpg`, and connects. The browser shows its device chooser, and the user must pick the device. Samples arrive on rxjs observables.
@@ -83,8 +83,8 @@ flowchart LR
 ## Build and serve
 
 - `npm run build` (`vite build`, `vite.config.js`) compiles SCSS, bundles `src/js/index.js` from `index.html`, and writes content-hashed assets to `dist/assets/`. Source maps are off (`vite.config.js:11`), and `base: './'` makes the output path-relative.
-- `npm start` runs `node server.js`. It serves `dist/` on `127.0.0.1:8080` by default (`HOST`/`PORT` env vars, `server.js:22-23`). It allows only GET and HEAD, resolves request paths inside `dist/` only (`server.js:60`), and sets cache headers: `/assets/*` immutable for a year, everything else `no-cache` with an ETag.
-- cloudflared forwards `nouscope.org` to `http://localhost:8080`. See [`deployment.md`](deployment.md).
+- `npm start` runs `node server.js`, for local use or self-hosting; nouscope.org does not use it. It serves `dist/` on `127.0.0.1:8080` by default (`HOST`/`PORT` env vars, `server.js:22-23`). It allows only GET and HEAD, resolves request paths inside `dist/` only (`server.js:60`), and sets cache headers: `/assets/*` immutable for a year, everything else `no-cache` with an ETag.
+- `nouscope.org` is an assets-only Cloudflare Worker that GitHub Actions deploys from `main`. See [`deployment.md`](deployment.md).
 - `npm run dev` (the Vite dev server) is for local development only. It binds to all interfaces (`host: true`, `vite.config.js:21`) and must never be tunnelled.
 
 ## Where data lives

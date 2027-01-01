@@ -48,6 +48,8 @@ npm run build   # outputs dist/
 npm start       # serves dist/ on 127.0.0.1:8080 (override with PORT / HOST)
 ```
 
+<https://nouscope.org> is hosted on Cloudflare and deploys automatically when `main` changes; see [`docs/deployment.md`](docs/deployment.md). The rest of this section is for hosting it yourself.
+
 `npm start` runs `server.js`, a dependency-free static server meant to sit behind a reverse proxy or Cloudflare tunnel. It serves the hashed `dist/assets/*` files with immutable year-long cache headers and everything else (`index.html`) with `no-cache`, so CDN/edge caching is safe and deploys take effect on the next page load.
 
 **Do not tunnel the Vite dev server to a public domain.** Cloudflare's edge caches by file extension, and `npm run dev` serves raw source modules at stable `.js` URLs — browsers end up running stale edge-cached modules against fresh HTML.

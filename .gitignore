@@ -38,3 +38,6 @@ graphify-out/
 
 # Recording data + generated analysis plots (large / participant biometric data)
 analysis/data/
+
+# cf CLI build output
+.cloudflare/
