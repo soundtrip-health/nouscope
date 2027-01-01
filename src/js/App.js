@@ -9,6 +9,7 @@ import AnalysisDisplay from './ui/AnalysisDisplay'
 import HelixView from './ui/HelixView'
 import InfoPanel from './ui/InfoPanel'
 import Scrubber from './ui/Scrubber'
+import demoSessionUrl from '../data/demo-session.jsonl.gz?url'
 
 /**
  * App — top-level orchestrator.
@@ -33,6 +34,8 @@ export default class App {
   static recordingManager = null
   static sessionStore = null
 
+  _loadSeq = 0   // bumped per recording load, so a slow demo download can tell it was overtaken
+
   constructor() {
     const input = document.getElementById('audio-upload')
 
@@ -55,6 +58,7 @@ export default class App {
     // Landing/about content — open until a session comes up (_showPanel closes
     // it; the "i" toggle reopens it as an overlay on the data/helix view).
     this._infoPanel = new InfoPanel()
+    this._setupDemo()
 
     // Start the update loop immediately so EEG/bio plots work before (or without) audio.
     this.update()
@@ -161,6 +165,7 @@ export default class App {
     App.eegManager.onDisconnected = () => {
       btn.textContent = 'Connect EEG'
       btn.disabled = false
+      this._demoBtn.disabled = false
       updateBattery(null)
       // Keep it visible/clickable while a recording is in flight — otherwise a
       // disconnect (BT dropout, or just clicking "Disconnect EEG" mid-recording)
@@ -216,6 +221,7 @@ export default class App {
       btn.disabled = false
       return
     }
+    this._demoBtn.disabled = true   // the demo would replace the live session
     btn.textContent = simulate ? 'Disconnect Sim' : 'Disconnect EEG'
     btn.disabled = false
     if (this._recordBtn) this._recordBtn.hidden = false
@@ -478,8 +484,41 @@ export default class App {
     this[tKey] = t
   }
 
+  /** Wire the landing card's demo button, for visitors with no headset or file. */
+  _setupDemo() {
+    this._demoBtn = document.getElementById('demo-btn')
+    this._demoStatus = document.getElementById('demo-status')
+    this._demoHint = this._demoStatus.textContent
+    this._demoBtn.addEventListener('click', () => this._loadDemo())
+  }
+
+  /**
+   * Fetch the bundled demo session and play it through the same path as a file
+   * the user loads. Nothing on screen changes until the download succeeds, and
+   * it is dropped if a headset or another recording came up in the meantime.
+   */
+  async _loadDemo() {
+    const seq = this._loadSeq
+    this._demoBtn.disabled = true
+    this._demoStatus.textContent = 'Loading…'
+    try {
+      const text = await fetchGzipText(demoSessionUrl)
+      this._demoStatus.textContent = this._demoHint
+      if (!App.eegManager.isConnected && seq === this._loadSeq) {
+        await this._loadRecordingFile(new File([text], 'Demo session'))
+        this._scrubber.play()
+      }
+    } catch (err) {
+      console.error('Demo load failed:', err)
+      this._demoStatus.textContent = 'Could not load the demo. Please try again.'
+    } finally {
+      this._demoBtn.disabled = App.eegManager.isConnected
+    }
+  }
+
   /** Load a saved .jsonl recording into the store and show it in the panel. */
   async _loadRecordingFile(file) {
+    this._loadSeq++
     // Don't mix a live recording with a loaded file.
     if (App.recordingManager?.isRecording) {
       const blob = await App.recordingManager.stop()
@@ -568,4 +607,18 @@ export default class App {
       this._recordTimeEl.textContent = `${mm}:${ss}`
     }
   }
+}
+
+/**
+ * Fetch a gzipped text asset. Some servers label `.gz` files with
+ * `Content-Encoding: gzip`, in which case the browser has already unpacked the
+ * body, so go by the gzip magic bytes rather than the file name.
+ */
+async function fetchGzipText(url) {
+  const res = await fetch(url)
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  const blob = await res.blob()
+  const magic = new Uint8Array(await blob.slice(0, 2).arrayBuffer())
+  if (magic[0] !== 0x1f || magic[1] !== 0x8b) return blob.text()
+  return new Response(blob.stream().pipeThrough(new DecompressionStream('gzip'))).text()
 }

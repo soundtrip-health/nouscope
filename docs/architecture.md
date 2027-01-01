@@ -94,6 +94,7 @@ flowchart LR
 | Live EEG/PPG/IMU, derived features | JS memory in the visitor's tab (`EEGManager` buffers, `RecordingManager._backlog`, `SessionStore`) | Until the tab is closed or reloaded |
 | Saved recordings | `nouscope-<iso-ts>.jsonl` written to the user's disk (download or File System Access) | User-controlled |
 | Loaded recordings | Read through `<input type=file>` into `SessionStore`, never uploaded | Tab lifetime |
+| Demo session | `src/data/demo-session.jsonl.gz`, shipped as a hashed `dist/assets/` file and fetched when the visitor clicks the demo button | Public domain, in git |
 | Audio / mic | Decoded in the Web Audio graph. Mic input is muted and only used for novelty. Neither audio nor its features are written to the JSONL except `music` BPM. | Tab lifetime |
 | Preferences | `localStorage` helix palette name | Persistent, per browser |
 | Research recordings | `analysis/data/` on developer machines, **gitignored** (`.gitignore`, last line) | Developer-controlled |
@@ -115,7 +116,7 @@ The browser APIs it uses are Web Bluetooth (Chrome/Edge, secure context only), W
 
 ## Privacy and data classification
 
-- **Class: health/biometric (EEG, heart rate, PPG, head motion), but client-side only.** It never reaches the server or any Soundtrip system. The app has no analytics, telemetry, `fetch` to our endpoints, cookies or accounts. The only `fetch` is `AudioManager.js:87`, used for a same-origin audio URL; the UI path passes a local `File`.
-- Data leaves the browser only by an explicit user action (`⏺` then save). Exported `.jsonl` files are the user's own records. Once someone shares them with us for research, they are participant biometric data and belong in `analysis/data/` (gitignored) or another controlled store, never in git.
+- **Class: health/biometric (EEG, heart rate, PPG, head motion), but client-side only.** It never reaches the server or any Soundtrip system. The app has no analytics, telemetry, `fetch` to our endpoints, cookies or accounts. There are two `fetch` calls, both same-origin downloads: `App.js` (`fetchGzipText`) for the bundled demo session, and `AudioManager.js:87` for an audio URL (the UI path passes a local `File`).
+- Data leaves the browser only by an explicit user action (`⏺` then save). Exported `.jsonl` files are the user's own records. Once someone shares them with us for research, they are participant biometric data and belong in `analysis/data/` (gitignored) or another controlled store, never in git. The one exception is the demo session in `src/data/`, which its subject released into the public domain.
 - Visitor metadata (IP, user agent) reaches Cloudflare and, through the Typekit stylesheet, Adobe. `server.js` itself logs nothing.
 - The landing card promises "your data never leaves your machine" (`index.html:66-67`). Any change that adds network egress of session data breaks that promise and needs a privacy review.

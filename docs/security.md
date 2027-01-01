@@ -15,7 +15,7 @@ Scope: the public static site https://nouscope.org and its build. See [`architec
 |---|---|
 | Supply chain | All dependencies run in-page with full access to the session. The highest-risk one is `muse-js`, a **git fork** (`package.json:33`, `github:soundtrip-health/muse-js#muse3`). The lockfile pins it to commit `b98abbb9…` (`package-lock.json:1321`), but the `#muse3` branch spec means `npm install` (not `npm ci`) silently moves to the branch head. Others: `three`, `rxjs`, `webgl-plot`, `web-audio-beat-detector`, and build-time `vite`/`sass`. |
 | Third-party runtime code | `src/scss/includes/base.scss:2` imports `https://use.typekit.net/rsf5rhz.css` on every page load. It is CSS only, but Adobe sees every visitor's IP address and referrer. Without a CSP we can't restrict what that origin serves. |
-| XSS leading to sensor and permission abuse | Script injected into the origin could read live EEG/PPG, call `requestDevice` and `getUserMedia` (user-gesture and permission prompts still apply), read loaded recordings, and send all of it off-site. Inputs are local files only (`.jsonl` and audio). `SessionStore.loadFromText` (`SessionStore.js:544`) parses records with `JSON.parse`. Labels from file names and markers are set with `textContent`. The `innerHTML` templates (`Track.js:122`, `Track.js:239`, `AudioTrack.js:71`) interpolate only constants. **No injection path was found.** |
+| XSS leading to sensor and permission abuse | Script injected into the origin could read live EEG/PPG, call `requestDevice` and `getUserMedia` (user-gesture and permission prompts still apply), read loaded recordings, and send all of it off-site. Inputs are local files (`.jsonl` and audio) plus the demo session bundled with the build. `SessionStore.loadFromText` (`SessionStore.js:544`) parses records with `JSON.parse`. Labels from file names and markers are set with `textContent`. The `innerHTML` templates (`Track.js:122`, `Track.js:239`, `AudioTrack.js:71`) interpolate only constants. **No injection path was found.** |
 | Missing security headers | `server.js:73-77` sets only `Content-Type`, `Cache-Control` and `ETag`. There is no CSP, `X-Content-Type-Options`, `Referrer-Policy`, `Permissions-Policy` or framing control, so the site can be framed (clickjacking the Connect/permission UI) and any future XSS is unconstrained. HSTS and TLS come from Cloudflare. |
 | Dev server exposure | `vite.config.js:21` `host: true` binds `npm run dev` to `0.0.0.0`, so the source tree and the HMR socket are reachable on the LAN or tailnet, and `allowedHosts` (`:22`) admits `nouscope.org`. |
 | Deploy token or workflow abuse | A leaked `CLOUDFLARE_API_TOKEN` can replace the site. The workflow passes it only to the deploy step on pushes to `main`, never to pull requests or `npm ci`. |
@@ -28,7 +28,7 @@ Scope: the public static site https://nouscope.org and its build. See [`architec
 - Production is built by GitHub Actions from a commit on `main`, and no server of ours is exposed.
 - `server.js` has no dependencies and refuses paths outside `dist/`. Production builds ship without source maps.
 - Lockfile pins exact versions and the muse-js commit.
-- Research recordings in `analysis/data/` are gitignored.
+- Research recordings in `analysis/data/` are gitignored. The only recording in git is the public-domain demo session (`src/data/`).
 
 ## Open risks
 
