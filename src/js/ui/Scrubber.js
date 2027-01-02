@@ -333,7 +333,7 @@ export default class Scrubber {
    * file has a fixed duration, so this builds once and never again; a live/DVR
    * session's duration keeps growing, so it re-samples at most once every
    * `RIBBON_REBUILD_MS` as new data arrives. Without this throttle, redoing a
-   * 300-point quality scan (each touching ~1 s of raw EEG) every animation frame
+   * 300-point quality lookup and canvas repaint every animation frame
    * would reintroduce the same per-frame-cost problem the Analysis tab's line
    * plots had before their mip-pyramid fix.
    */
@@ -371,9 +371,10 @@ export default class Scrubber {
       const y1 = Math.round((ch + 1) * cellH) - gap
       const row = perChannel[ch]
       for (let i = 0; i < RIBBON_SAMPLES; i++) {
+        if (!row[i]) continue   // no grade yet
         const x0 = Math.floor((i * W) / RIBBON_SAMPLES)
         const x1 = Math.max(x0 + 1, Math.floor(((i + 1) * W) / RIBBON_SAMPLES))
-        ctx.fillStyle = this._colors[row[i]] || this._colors.poor
+        ctx.fillStyle = this._colors[row[i]]
         ctx.fillRect(x0, y0, x1 - x0, Math.max(1, y1 - y0))
       }
     }

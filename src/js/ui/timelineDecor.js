@@ -31,12 +31,13 @@ export function renderQualityRibbon(canvas, store, colors, { offsetSeconds, mast
     const y1 = Math.round((ch + 1) * cellH) - gap
     const row = perChannel[ch]
     for (let i = 0; i < RIBBON_SAMPLES; i++) {
+      if (!row[i]) continue   // no grade yet
       const t0 = (i / RIBBON_SAMPLES) * dur - offsetSeconds
       const t1 = ((i + 1) / RIBBON_SAMPLES) * dur - offsetSeconds
       const x0 = Math.floor((t0 / masterDuration) * W)
       const x1 = Math.max(x0 + 1, Math.floor((t1 / masterDuration) * W))
       if (x1 <= 0 || x0 >= W) continue
-      ctx.fillStyle = colors[row[i]] || colors.poor
+      ctx.fillStyle = colors[row[i]]
       ctx.fillRect(Math.max(0, x0), y0, Math.min(W, x1) - Math.max(0, x0), Math.max(1, y1 - y0))
     }
   }

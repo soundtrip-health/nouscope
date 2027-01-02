@@ -789,7 +789,8 @@ export default class HelixView {
 
   /**
    * Per-second quality weights over the window (WINDOW_S × 4 channels),
-   * recomputed at most twice a second — qualityAt costs a 1 s RMS scan.
+   * recomputed at most twice a second, since each costs a 1 s RMS scan. Raw
+   * rather than held grades: ghosting should fall on the bad samples themselves.
    */
   _qualityWeights(store, cursor) {
     const stamp = Math.floor(cursor * 2)
@@ -797,7 +798,7 @@ export default class HelixView {
     this._qwStamp = stamp
     for (let m = 0; m < WINDOW_S; m++) {
       const t = cursor - m   // m seconds of age; before the session start there
-      const labels = t >= 0 ? store.qualityAt(t) : null   // is nothing to rate
+      const labels = t >= 0 ? store.rawQualityAt(t) : null   // is nothing to rate
       for (let ch = 0; ch < 4; ch++) {
         this._qw[m * 4 + ch] = labels ? (Q_WEIGHT[labels[ch]] ?? 0) : 0
       }
