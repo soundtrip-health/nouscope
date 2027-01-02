@@ -1164,7 +1164,8 @@ Out-of-data columns come back as zeros.
   Shared draw primitives (viridis LUT, EEG scales, per-panel windows,
   `paintSpecColumn`, `specColumnsScale`) live in `src/js/ui/bioRender.js`.
 - **Scalar readouts** (HR, band/MSE legends, entrainment meter, quality dots) are
-  sampled at the playhead `cursor` via `store.sampleAt` / `store.qualityAt`. Each
+  sampled at the playhead `cursor` via `store.sampleAt` / `store.qualityAt` (the
+  held grade, see *Signal-quality grades* below). Each
   also gets its **window average over the same window its own panel draws** (HR over
   the PPG window, bands over the bands window, and so on) via
   `SessionStore.windowMean` — binary-searches to the window start (same as
@@ -1176,6 +1177,49 @@ Out-of-data columns come back as zeros.
   for bands absent from `EEGManager.normalizeBands` (delta, by default), whose values
   are zeroed at the source. These derived series are low-rate (≤2 Hz, unlike raw EEG),
   so this needs no throttling the way the quality ribbon does.
+
+### Signal-quality grades
+
+`QualityTracker` (owned by `SessionStore`) grades each EEG channel for display. It
+is a port of the Boundless mobile app's signal check
+(`eeg_signal_quality_service.dart`, story 5.34); keep the constants in step.
+
+**Raw grade**, every 64 samples (0.25 s) over the last 256 samples (1 s), from the
+RMS after mean subtraction, NaN samples skipped:
+
+| RMS (µV) | Grade |
+|----------|-------|
+| < 1 (flat: nothing picked up) | poor |
+| 1 to < 50 | good |
+| 50 to < 100 | marginal |
+| ≥ 100, or fewer than 10 samples present | poor |
+
+**Held grade**, per channel — quick to improve, slow to drop:
+
+```
+recent = last 20 raw grades
+fewer than 6 grades so far          → no grade yet (neutral dot, blank ribbon)
+worst(last 6)  better than held     → held = worst(last 6)    # 1.5 s to rise
+best(last 20)  worse  than held     → held = best(last 20)    # 5 s to fall
+```
+
+The 1 s RMS window adds to both. The first grade comes 2.25 s into the EEG; after
+loud noise ends, a channel turns good about 2.25 s later; and an artifact leaves
+the window a second after it ends, so a loud one longer than about 4 s does lower
+the grade.
+
+The held grade depends on everything before it, so it is computed once, in order,
+on a fixed grid starting at the first EEG sample, and looked up by time. It is
+extended lazily by whichever query comes next (same pattern as `_scanGaps`), and
+scrubbing to a time gives the same grade as playing up to it. A step is graded
+only once the grid has grown a further step past it: channels arrive in separate
+packets, and a stored grade is never revised.
+
+| Consumer | Grade |
+|----------|-------|
+| Quality dots, scrubber/track ribbons | held — `qualityAt(t)` |
+| Helix ghosting (§11 Stage 3) | raw — `rawQualityAt(t)` |
+| Band power, spectrogram, entrainment, MSE weights | `EEGManager.signalQuality` (§3): raw, no flat check |
 
 ### Scrubber
 
@@ -1376,13 +1420,14 @@ alpha to 0 — the strand is simply invisible over that stretch rather than
 snapping to a spike, so a session "grows" visibly from nothing and fades
 across a dropout instead of spiking.
 
-Per-channel signal quality (`store.qualityAt(t)`, §9) maps to an opacity
+Per-channel raw signal quality (`store.rawQualityAt(t)`, §9) maps to an opacity
 weight — `good = 1.0`, `marginal = 0.5`, `poor = 0` (same convention as
 `EntrainmentManager`/`ComplexityManager`) — multiplied into the fragment
 alpha. Quality is cached at one value per second per channel
 (`_qualityWeights`), recomputed only when `floor(cursor·2)` changes, since
-`qualityAt` costs a 1 s RMS scan and would otherwise run `N` times per
-rebuild.
+`rawQualityAt` costs a 1 s RMS scan and would otherwise run `N` times per
+rebuild. The raw grade is used rather than the held one so that the ghosting
+falls on the bad samples themselves, not seconds after them.
 
 ### Stage 4 — Head pose (from stored accelerometer)
 

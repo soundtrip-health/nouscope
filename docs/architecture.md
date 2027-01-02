@@ -36,7 +36,7 @@ test/                 eeg-pipeline-test.js (Node, pipeline sanity checks)
 | `BPMManager.js` | Tempo of the loaded track (`web-audio-beat-detector`). Used only as recording metadata. |
 | `EntrainmentManager.js` | Audio and EEG tempograms (0.5–5 Hz) and the entrainment index (0–1), about 2 Hz. |
 | `ComplexityManager.js` | Multiscale entropy on the EEG, about 0.2 Hz. |
-| `RecordingManager.js` | Always-on capture backlog while EEG is connected, capped at 64 MB (`RecordingManager.js:60`). `⏺` saves it to a JSONL file, streamed through the File System Access API when the browser has it (`RecordingManager.js:142`), otherwise built as an in-memory Blob download. `onRecord` fans each record out to `SessionStore`. |
+| `RecordingManager.js` | Always-on capture while EEG is connected. `⏺` saves the whole session so far, rebuilt from `SessionStore` with no length cap, then the ongoing stream, to a JSONL file, streamed through the File System Access API when the browser has it (`RecordingManager.js:129`), otherwise built as an in-memory Blob download. `onRecord` fans each record out to `SessionStore`. |
 | `SessionStore.js` | Seekable session timeline. Ingests JSONL records from live capture or a loaded file (`loadFromText`, `SessionStore.js:544`) and reconstructs per-stream grids. Recomputes spectrograms and answers windowed range queries, plus `headPoseAt`, `pulseAt` and `complexityAt` for any time `t`. |
 | `PulseTracker.js` | Beat-locked cardiac phase from the stored PPG and accelerometer, used by the helix. |
 
@@ -60,7 +60,7 @@ flowchart LR
     AM --> ENT["EntrainmentManager"]
     EEG --> ENT
     EEG --> CPX["ComplexityManager (MSE)"]
-    EEG & ENT & CPX & BPM["BPMManager"] -->|recordX()| REC["RecordingManager<br/>capture backlog ≤ 64 MB"]
+    EEG & ENT & CPX & BPM["BPMManager"] -->|recordX()| REC["RecordingManager<br/>capture + JSONL writer"]
     REC -->|onRecord| SS["SessionStore<br/>seekable timeline"]
     EEG -->|"_tapLiveColumns()"| SS
     FILE["↑ Recording (.jsonl)"] -->|loadFromText| SS
@@ -77,7 +77,7 @@ flowchart LR
 2. **Processing.** `App.update()` runs every animation frame and steps `EEGManager`, `AudioManager`, `EntrainmentManager` and `ComplexityManager`. It then calls `_tapLiveColumns()` to copy the new spectrogram and tempogram columns into `SessionStore`.
 3. **Capture.** Connecting EEG starts `RecordingManager` capture. Each record (`eeg`, `ppg`, `accel`, `gyro`, `bands`, `hr`, `music`, `entrain`, `mse`, plus the `meta` header) is serialized and pushed to `SessionStore.ingest`.
 4. **Views.** `Scrubber` owns the playhead. `AnalysisDisplay` and `HelixView` render the store at that cursor, so live and replay use the same code path. The multi-track view repeats this with one store per loaded file.
-5. **Export.** `⏺` writes the `meta` header, the backlog and the ongoing stream to a user-chosen file. The file's `t=0` is when capture began, not when `⏺` was pressed.
+5. **Export.** `⏺` writes the `meta` header, the session so far (`SessionStore.exportJsonl`) and the ongoing stream to a user-chosen file. The file's `t=0` is when capture began, not when `⏺` was pressed.
 6. **Offline analysis.** `analysis/` (Python, run with `uv`) reloads the `.jsonl` files and recomputes the same features. `analysis/utils.py` mirrors `EEGManager.js`.
 
 ## Build and serve
@@ -91,7 +91,7 @@ flowchart LR
 
 | Data | Location | Lifetime |
 |---|---|---|
-| Live EEG/PPG/IMU, derived features | JS memory in the visitor's tab (`EEGManager` buffers, `RecordingManager._backlog`, `SessionStore`) | Until the tab is closed or reloaded |
+| Live EEG/PPG/IMU, derived features | JS memory in the visitor's tab (`EEGManager` buffers, `SessionStore`) | Until the tab is closed or reloaded |
 | Saved recordings | `nouscope-<iso-ts>.jsonl` written to the user's disk (download or File System Access) | User-controlled |
 | Loaded recordings | Read through `<input type=file>` into `SessionStore`, never uploaded | Tab lifetime |
 | Demo session | `src/data/demo-session.jsonl.gz`, shipped as a hashed `dist/assets/` file and fetched when the visitor clicks the demo button | Public domain, in git |

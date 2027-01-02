@@ -26,6 +26,7 @@
 // file-path recompute and the analysis blit can never disagree on column length.
 import { SPEC_BINS as SPEC_MAIN_BINS, SPEC_LO_BINS } from '../ui/bioRender'
 import PulseTracker from './PulseTracker'
+import QualityTracker from './QualityTracker'
 
 const COUNTER_MODULUS = 1 << 16   // muse-js index/sequenceId counters are 16-bit
 
@@ -318,6 +319,8 @@ export default class SessionStore {
     // Beat-locked cardiac phase from the stored ppg/accel streams (§4b);
     // lazily fits and caches per-second windows, so it is reset with the data.
     this._pulse = new PulseTracker(this)
+    // Signal-quality grades, held against short artifacts (§9); same lifecycle.
+    this._quality = new QualityTracker(this)
     this.reset()
   }
 
@@ -358,6 +361,7 @@ export default class SessionStore {
     this._gapList = []; this._gapScanned = 0; this._gapRunStart = null
 
     this._pulse.reset()
+    this._quality.reset()
 
     this._empty = true
   }
@@ -735,7 +739,7 @@ export default class SessionStore {
    * live EEGManager spectrogram path (good=1.0, marginal=0.5, poor=0.0) so a
    * railing/artifact channel doesn't smear the recomputed spectrogram the way the
    * live view never showed it. Weights come from each channel's whole-signal RMS
-   * (after mean subtraction), using the same thresholds as `qualityAt`
+   * (after mean subtraction), using EEGManager's thresholds
    * (good<50, marginal<100 µV). If every channel is poor, falls back to an
    * equal-weight mean so something is still shown.
    */
@@ -884,29 +888,21 @@ export default class SessionStore {
   }
 
   /**
-   * Per-channel signal quality at time t: RMS (after mean subtraction) over the
-   * preceding 1 s of EEG. Mirrors EEGManager thresholds (good<50, marginal<100).
-   * @returns {('good'|'marginal'|'poor')[]}
+   * Per-channel signal quality to display at time t: the held grade, which
+   * ignores short artifacts (`QualityTracker`). Null before the first grade.
+   * @returns {('good'|'marginal'|'poor'|null)[]}
    */
   qualityAt(t) {
-    // Clamp to the EEG grid end: the follow cursor (epoch-based duration) can sit
-    // slightly past the counter-based EEG data, which would otherwise read an
-    // all-NaN window and report 'poor'. Always assess the last available 1 s ≤ t.
-    const s1 = Math.min(this.eeg.length, Math.floor(t * EEG_FS))
-    const s0 = Math.max(0, s1 - EEG_FS)
-    const q = []
-    for (let c = 0; c < 4; c++) {
-      const slice = this.eeg.channelSlice(c, s0, s1)
-      let sum = 0, cnt = 0
-      for (const v of slice) if (!Number.isNaN(v)) { sum += v; cnt++ }
-      if (!cnt) { q.push('poor'); continue }
-      const mean = sum / cnt
-      let sq = 0
-      for (const v of slice) if (!Number.isNaN(v)) sq += (v - mean) * (v - mean)
-      const rms = Math.sqrt(sq / cnt)
-      q.push(rms < 50 ? 'good' : rms < 100 ? 'marginal' : 'poor')
-    }
-    return q
+    return this._quality.heldAt(t)
+  }
+
+  /**
+   * Per-channel signal quality of just the 1 s of EEG before t, with no hold —
+   * for consumers that mark the affected samples themselves (HelixView).
+   * @returns {('good'|'marginal'|'poor')[]}
+   */
+  rawQualityAt(t) {
+    return this._quality.rawAt(t)
   }
 
   /**
@@ -1013,12 +1009,12 @@ export default class SessionStore {
    * channel (TP9, AF7, AF8, TP10 — the same order as `EEG_OFFSETS`/`EEG_TOKENS`
    * everywhere else) rather than collapsing to a single worst-channel value —
    * a single bad electrode should read as "one bad electrode", not as "the
-   * whole signal dropped out".
-   * @returns {('good'|'marginal'|'poor')[][]} 4 arrays, each length `outN`
+   * whole signal dropped out". Null before a channel's first grade.
+   * @returns {('good'|'marginal'|'poor'|null)[][]} 4 arrays, each length `outN`
    */
   qualityRibbon(outN) {
     const dur = this.duration()
-    const out = [0, 1, 2, 3].map(() => new Array(outN).fill('poor'))
+    const out = [0, 1, 2, 3].map(() => new Array(outN).fill(null))
     if (dur <= 0) return out
     for (let i = 0; i < outN; i++) {
       const t = (dur * (i + 0.5)) / outN

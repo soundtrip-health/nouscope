@@ -521,7 +521,7 @@ export default class RenderPipeline {
     const q = store.qualityAt(t)
     this._qualityDots.forEach((dot, i) => {
       dot.classList.remove('good', 'marginal', 'poor')
-      dot.classList.add(q[i] || 'poor')
+      if (q[i]) dot.classList.add(q[i])   // none yet → the neutral dot
     })
   }
 }
