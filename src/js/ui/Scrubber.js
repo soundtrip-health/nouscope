@@ -203,6 +203,8 @@ export default class Scrubber {
     this._updateLiveBtn()
     if (on) {
       const dur = this._durationOr0()
+      // A new session never inherits playback from the one it replaces.
+      if (opts.follow || opts.atStart) this._playing = false
       if (opts.follow) { this._following = true; this._cursor = dur }
       else if (opts.atStart) { this._following = false; this._cursor = 0 }
       this._dirty = true
@@ -213,6 +215,11 @@ export default class Scrubber {
       this._updatePlayBtn()
       if (this._raf) { cancelAnimationFrame(this._raf); this._raf = null }
     }
+  }
+
+  /** Start playback if it isn't already running. */
+  play() {
+    if (!this._playing) this.togglePlay()
   }
 
   togglePlay() {

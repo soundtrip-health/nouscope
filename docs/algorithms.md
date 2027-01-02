@@ -1017,7 +1017,8 @@ consumes them from either source:
   (`exportJsonl`, §8). `SessionStore.startLive()` stamps a capture epoch used
   for derived-record and column times.
 - **File** — `SessionStore.loadFromText(text)` parses a saved `nouscope-*.jsonl`
-  into the same records.
+  into the same records. The landing card's demo button takes this path too, with
+  a recording bundled in the build (`src/data/`), and starts playing at once.
 
 ### Raw-stream reconstruction (JS port of `analysis/utils.py`)
 

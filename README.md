@@ -56,6 +56,8 @@ npm start       # serves dist/ on 127.0.0.1:8080 (override with PORT / HOST)
 
 ## Usage
 
+No headset? Click **▶ Watch a demo session** on the landing card to play back a bundled recording ([`src/data/`](src/data/README.md), public domain).
+
 1. Click **Connect EEG** to pair a Muse headset via Bluetooth.
 2. Click **◉** to open the live bio-data panel (or **⛶** for the full-screen data view).
 3. Optionally click **↑ Track** to load a local audio file. Playback enables the **AUDIO TEMPO** panel and the EEG–music entrainment meter. Use **⏸** to pause/resume.

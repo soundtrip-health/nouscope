@@ -26,6 +26,15 @@ argument, the CLIs default to the first `*.jsonl` file in `data/`.
 
 ## Tools
 
+### `crop_recording.py` — cut a recording to a time range
+
+Keeps `--start` to `--end` (seconds or `M:SS`) and shifts the times so the new
+file starts at `t=0`. Needs only plain Python:
+
+```bash
+python3 crop_recording.py in.jsonl out.jsonl --start 2:30
+```
+
 ### `nouscope_analysis.py` — general recording overview
 
 Recomputes EEG/PPG gaps, signal quality, band power, multiscale entropy (MSE),

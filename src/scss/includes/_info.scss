@@ -105,6 +105,29 @@
   margin: 0 0 0.85rem;
 }
 
+// Entry point for visitors with no headset or saved recording.
+.info-demo {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 0.8rem;
+  margin: 0 0 0.95rem;
+}
+
+.info-demo-btn {
+  font: inherit;
+  color: var(--color-text);
+  background: var(--wash-hover);
+  border: 1px solid var(--border-control);
+  border-radius: 4px;
+  padding: 0.35rem 0.9rem;
+  cursor: pointer;
+  transition: border-color 0.2s;
+
+  &:hover:not(:disabled) { border-color: var(--color-text); }
+  &:disabled { opacity: 0.5; cursor: default; }
+}
+
 .info-usage {
   margin: 0 0 0.85rem;
   padding-left: 1.1rem;

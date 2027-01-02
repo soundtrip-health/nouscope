@@ -1020,3 +1020,6 @@ body.analysis-mode {
   color: var(--text-muted);
   line-height: 1.4;
 }
+
+// Once a session (or the demo) is open this would sit on top of the scrubber.
+body.analysis-mode .browser-warning { display: none; }
